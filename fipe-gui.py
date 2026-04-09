@@ -3,9 +3,7 @@ from tkinter import ttk, messagebox
 import requests
 import urllib3
 
-# Ignora avisos de SSL para redes com firewall/VPN
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
-
 
 class FipeAppFinal:
     def __init__(self, root):
