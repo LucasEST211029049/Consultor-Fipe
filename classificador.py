@@ -2,21 +2,24 @@ import tkinter as tk
 from tkinter import ttk, messagebox
 import requests
 import urllib3
-import google.generativeai as genai  # IMPORT DA IA ADICIONADO
+import json
+from google import genai
+import os
+from dotenv import load_dotenv
+load_dotenv()
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 # --- 1. CONFIGURAÇÃO DA IA ---
-# Insira sua chave de API aqui
-genai.configure(api_key="SUA_CHAVE_DE_API_AQUI")
-model_ia = genai.GenerativeModel('gemini-1.5-flash')
 
+api_key = os.getenv("GOOGLE_API_KEY")
+client = genai.Client(api_key=api_key)
 
 class FipeAppFinal:
     def __init__(self, root):
         self.root = root
         self.root.title("FIPE + IA Fenabrave")
-        self.root.geometry("500x650")  # Aumentei um pouco a altura para caber a nova linha
+        self.root.geometry("500x700")  # Altura levemente maior para caber a explicação
         self.root.configure(padx=20, pady=20)
 
         self.base_url = "https://parallelum.com.br/fipe/api/v1"
@@ -71,7 +74,9 @@ class FipeAppFinal:
         self.label_valor = ttk.Label(self.res_frame, text="R$ 0,00", font=("Segoe UI", 16, "bold"),
                                      foreground="#2e7d32")
         self.label_valor.pack()
-        self.label_detalhes = ttk.Label(self.res_frame, text="", justify="center")
+
+        # O wraplength=450 garante que a explicação da IA não corte nas bordas da janela
+        self.label_detalhes = ttk.Label(self.res_frame, text="", justify="center", wraplength=450)
         self.label_detalhes.pack(pady=10)
 
     def filtrar(self, event, combo, lista_original):
@@ -133,24 +138,53 @@ class FipeAppFinal:
             self.combo_ano.set("")
             self.combo_ano.focus_set()
 
-    # --- 2. NOVA FUNÇÃO PARA CHAMAR A IA ---
+    # --- 2. FUNÇÃO DA IA COM EXPLICAÇÃO ---
     def classificar_fenabrave(self, marca, modelo):
         prompt = f"""
-        Você é um especialista no mercado automotivo brasileiro.
-        Classifique o seguinte veículo nos segmentos oficiais da FENABRAVE:
+        Você é um auditor especialista da FENABRAVE.
+        Sua função é classificar o veículo abaixo no seu segmento oficial correto e explicar o porquê.
 
-        Marca: {marca}
-        Modelo: {modelo}
+        VEÍCULO A SER CLASSIFICADO:
+        - Marca: {marca}
+        - Modelo: {modelo}
 
-        Categorias permitidas: Hatch Pequeno, Hatch Médio, Sedan Compacto, Sedan Médio, Sedan Grande, SUV Compacto, SUV Médio, SUV Grande, Picape Pequena, Picape Média/Grande, Esportivo, Premium/Luxo, Van/Utilitário.
+        REGRAS DE CLASSIFICAÇÃO FENABRAVE:
+        - Hatch Pequeno: Carros curtos de entrada. Ex: Kwid, Mobi, Gol, Onix, HB20, Celta.
+        - Hatch Médio: Hatches maiores e potentes. Ex: Golf, Cruze Sport6, Polo, Peugeot 308.
+        - Sedan Compacto: Sedans derivados de hatches pequenos. Ex: Prisma, Voyage, Cronos, Virtus, City.
+        - Sedan Médio: Sedans de porte familiar. Ex: Corolla, Civic, Cruze, Jetta, Sentra.
+        - Sedan Grande: Sedans executivos longos. Ex: Accord, Camry, Azera, Fusion.
+        - SUV Compacto: Utilitários esportivos urbanos. Ex: Renegade, Creta, HR-V, Kicks, Tracker, Nivus.
+        - SUV Médio: Utilitários maiores. Ex: Compass, Taos, Corolla Cross, Tiguan, Equinox.
+        - SUV Grande: Utilitários de 7 lugares ou chassi. Ex: SW4, Trailblazer, Commander, Pajero.
+        - Picape Pequena: Derivadas de carros de passeio. Ex: Strada, Saveiro, Montana (antiga).
+        - Picape Média/Grande: Chassi longo e pesadas. Ex: Hilux, S10, Ranger, Amarok, Toro, Ram.
+        - Esportivo: Alta performance, coupes. Ex: Mustang, Camaro, Porsche 911, Audi TT.
+        - Van/Utilitário: Furgões e carga. Ex: Fiorino, Sprinter, Ducato, Kangoo, Master.
+        - Elétrico: Combustível elétrico. Ex: BYD
 
-        Responda EXCLUSIVAMENTE com o nome exato da categoria aplicável. Não adicione nenhuma outra palavra, ponto ou explicação na sua resposta.
+        Se for marca de altíssimo luxo (Ex: BMW, Mercedes, Audi, Land Rover) mesmo que seja SUV, classifique como "Premium/Luxo".
+
+        Retorne EXCLUSIVAMENTE um objeto JSON válido, sem marcação markdown, com as seguintes chaves exatas:
+        "raciocinio": "Uma explicação direta (máximo 2 frases) sobre o porte e as características do carro que justificam a categoria."
+        "categoria": "O nome da categoria oficial."
         """
         try:
-            resposta = model_ia.generate_content(prompt)
-            return resposta.text.strip()
+            resposta = client.models.generate_content(
+                model='gemini-2.5-flash',
+                contents=prompt
+            )
+
+            # Limpa o texto caso o modelo envie as aspas de bloco de código do Markdown
+            texto_limpo = resposta.text.replace('```json', '').replace('```', '').strip()
+
+            # Converte a resposta em um dicionário estruturado
+            dados = json.loads(texto_limpo)
+            return dados.get("raciocinio", "Explicação indisponível."), dados.get("categoria", "Não classificado")
+
         except Exception as e:
-            return "Classificação Indisponível"
+            print(f"Erro na IA: {e}")
+            return "Erro de conexão.", "Classificação Indisponível"
 
     def get_resultado_final(self):
         try:
@@ -159,23 +193,28 @@ class FipeAppFinal:
             mod_id = self.modelos_map[self.combo_modelo.get()]
             ano_id = self.anos_map[self.combo_ano.get()]
 
-            # Busca os dados da FIPE
             res = self.fetch_api(f"{tipo}/marcas/{m_id}/modelos/{mod_id}/anos/{ano_id}")
 
             if res:
                 self.label_valor.config(text=res['Valor'])
 
-                # Feedback visual enquanto a IA pensa
-                self.label_detalhes.config(text="Analisando segmento FENABRAVE com a IA...")
-                self.root.update()  # Força a interface a atualizar o texto imediatamente
+                self.label_detalhes.config(text="Analisando características e segmento com IA...")
+                self.root.update()
 
-                # Chama a IA passando a Marca e o Modelo exatos que vieram da FIPE
                 marca_fipe = res['Marca']
                 modelo_fipe = res['Modelo']
-                segmento = self.classificar_fenabrave(marca_fipe, modelo_fipe)
 
-                # Monta a string final
-                info = f"{res['Modelo']}\nRef: {res['MesReferencia']}\nCombustível: {res['Combustivel']}\nSegmento: {segmento}"
+                # Desempacota os dois valores retornados pela função da IA
+                explicacao, segmento = self.classificar_fenabrave(marca_fipe, modelo_fipe)
+
+                # Monta a formatação final na tela
+                info = (
+                    f"{res['Modelo']}\n"
+                    f"Ref: {res['MesReferencia']} | Combustível: {res['Combustivel']}\n"
+                    f"━━━━━━━━━━━━━━━━━━━━━━\n"
+                    f"🏆 Segmento: {segmento}\n"
+                    f"🧠 Análise da IA: {explicacao}"
+                )
                 self.label_detalhes.config(text=info)
 
         except Exception as e:
